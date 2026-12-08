@@ -9,7 +9,9 @@ class RollbackCommand extends MigrateCommand
      * @var string
      */
     protected string $signature = 'migrate:rollback
-                                    {--step= : The number of migrations to be reverted}';
+                                    {--step= : The number of migrations to be reverted}
+                                    {--batch= : The batch of migrations (identified by their batch number) to be reverted}
+                                    {--pretend : Dump the SQL queries that would be run}';
 
     /**
      * The default name (used for routing).
@@ -23,21 +25,41 @@ class RollbackCommand extends MigrateCommand
      *
      * @var string
      */
-    protected string $description = 'Rollback the last database migration';
+    protected string $description = 'Rollback the last migration batch';
 
     /**
      * Execute the console command.
+     *
+     * Without --step or --batch the whole last batch is rolled back.
+     * --step reverts that many migrations, newest first.
+     * --batch reverts every migration stored with that batch number.
+     * When both are passed, --step is used.
+     * --pretend prints the SQL and leaves the database unchanged.
+     *
      * @return void
      */
     public function handle(): void
     {
-        $step = $this->option('step');
+        $step = $this->optionalInt($this->option('step'));
+        $batch = $this->optionalInt($this->option('batch'));
 
-        if (is_null($step)) {
-            $this->migrator()->rollback();
-            return;
+        if ($batch !== null && $batch < 1) {
+            throw new \RuntimeException('The --batch option must be a positive batch number.');
         }
 
-        $this->migrator()->rollbackBySteps((int)$step);
+        $this->migrator()->rollback($step, $batch, (bool) $this->option('pretend'));
+    }
+
+    /**
+     * @param mixed $value
+     * @return int|null
+     */
+    protected function optionalInt($value): ?int
+    {
+        if ($value === null || $value === false || $value === '') {
+            return null;
+        }
+
+        return (int) $value;
     }
 }

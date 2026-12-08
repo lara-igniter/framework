@@ -1,6 +1,7 @@
 <?php
 
 namespace Elegant\Database\Console\Migrations;
+
 class StatusCommand extends BaseCommand
 {
     /**
@@ -34,14 +35,20 @@ class StatusCommand extends BaseCommand
 
         if (!$status['table_exists']) {
             $this->error('Migration table not found.');
+
             return;
         }
 
-        if ($status['version'] === null || (int)$status['version'] === 0) {
-            $this->error('No migrations have been run yet.');
-            return;
+        $rows = [];
+
+        foreach ($status['migrations'] as $migration) {
+            $rows[] = [
+                $migration['ran'] ? 'Ran' : 'Pending',
+                $migration['migration'],
+                $migration['batch'] === null ? '' : (string) $migration['batch'],
+            ];
         }
 
-        $this->info("Current version: {$status['version']}");
+        $this->table(['Ran?', 'Migration', 'Batch'], $rows);
     }
 }

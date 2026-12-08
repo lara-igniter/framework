@@ -10,7 +10,8 @@ class MigrateCommand extends BaseCommand
      * @var string
      */
     protected string $signature = 'migrate
-                                    {version? : Target migration version}';
+                                    {version? : Target migration version}
+                                    {--pretend : Dump the SQL queries that would be run}';
 
     /**
      * The default name (used for routing).
@@ -33,6 +34,6 @@ class MigrateCommand extends BaseCommand
      */
     public function handle(): void
     {
-        $this->migrator()->run($this->argument('version'));
+        $this->migrator()->run($this->argument('version'), (bool) $this->option('pretend'));
     }
 }

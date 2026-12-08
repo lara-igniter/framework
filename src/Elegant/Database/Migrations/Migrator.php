@@ -3,19 +3,19 @@
 namespace Elegant\Database\Migrations;
 
 use Elegant\Console\OutputStyle;
-use Elegant\Support\Collection;
-use Elegant\Support\Str;
+use RuntimeException;
 
 class Migrator
 {
-    private const UP = 'up';
-    private const DOWN = 'down';
-    private const AUTO = 'auto';
-    private const SILENT = 'silent';
+    /**
+     * @var MigrationRepository|null
+     */
+    protected $repository;
 
-    protected bool $libraryLoaded = false;
-
-    protected ?string $migrationTable = null;
+    /**
+     * @var bool
+     */
+    protected $libraryLoaded = false;
 
     /**
      * @var callable|null
@@ -23,153 +23,146 @@ class Migrator
     protected $outputHandler = null;
 
     /**
-     * Run pending migrations up to the given version (or latest).
+     * Run pending migrations. An optional version runs only files up to that timestamp.
+     *
+     * @param string|null $version
+     * @param bool $pretend
+     * @return void
      */
-    public function run(?string $version = null): void
-    {
-        $this->execute($version, self::UP);
-    }
-
-    /**
-     * Rollback migrations to the given version.
-     */
-    public function rollback(?string $version = null): void
-    {
-        $this->execute($version, self::DOWN);
-    }
-
-    /**
-     * Rollback all migrations back to version 0.
-     */
-    public function reset(): void
-    {
-        $this->execute('0', self::DOWN);
-    }
-
-    /**
-     * Drop to version 0 silently, then run all migrations from scratch.
-     */
-    public function fresh(): void
-    {
-        $this->execute('0', self::SILENT);
-        $this->execute(null, self::AUTO);
-    }
-
-    /**
-     * Reset and re-run all migrations with full rollback + migrate output.
-     */
-    public function refresh(): void
-    {
-        $this->execute('0', self::AUTO);
-        $this->execute(null, self::AUTO);
-    }
-
-    /**
-     * Rollback by a specific number of migration steps.
-     */
-    public function rollbackBySteps(int $steps): void
+    public function run(?string $version = null, bool $pretend = false): void
     {
         $this->boot();
 
-        $currentVersion = $this->getCurrentVersion();
-        $allMigrations = Collection::make($this->getMigrations());
+        $pending = $this->pending($version);
 
-        if (!$allMigrations->has($currentVersion)) {
-            if ((int)$currentVersion === 0) {
-                $this->line('Nothing to migrate.', 'green');
-                return;
-            }
+        if ($pending === []) {
+            $this->line('Nothing to migrate.', 'green');
 
-            $this->execute('0', self::DOWN);
             return;
         }
 
-        $migrations = $allMigrations->takeUntil(
-            fn($item, $key) => (int)$key > (int)$currentVersion
-        );
+        $batch = $this->repository()->getNextBatchNumber();
 
-        $count = $migrations->count();
-        $adjusted = $steps + 1;
-
-        $targetVersion = $adjusted > $count
-            ? '0'
-            : (string)$migrations->keys()->get($count - $adjusted);
-
-        $this->execute($targetVersion, self::DOWN);
+        foreach ($pending as $name => $path) {
+            $this->runUp($name, $path, $batch, $pretend);
+        }
     }
 
     /**
-     * Return migration status information.
+     * Roll back the last batch, the last N migrations, or one batch number.
      *
-     * @return array{table_exists: bool, version: string|null, migrations: array}
+     * $steps wins when it is set, matching Laravel: --step and --batch are alternatives.
+     *
+     * @param int|null $steps
+     * @param int|null $batch
+     * @param bool $pretend
+     * @return void
+     */
+    public function rollback(?int $steps = null, ?int $batch = null, bool $pretend = false): void
+    {
+        $this->boot();
+
+        if ($steps !== null && $steps > 0) {
+            $migrations = $this->repository()->getMigrations($steps);
+        } elseif ($batch !== null && $batch > 0) {
+            $migrations = $this->repository()->getMigrationsByBatch($batch);
+        } else {
+            $migrations = $this->repository()->getLast();
+        }
+
+        $this->rollbackMigrations($migrations, true, $pretend);
+    }
+
+    /**
+     * Roll back every migration that has been run.
+     *
+     * @return void
+     */
+    public function reset(): void
+    {
+        $this->boot();
+
+        $migrations = array_reverse($this->repository()->getRan());
+        $rows = [];
+
+        foreach ($migrations as $name) {
+            $rows[] = (object) ['migration' => $name];
+        }
+
+        $this->rollbackMigrations($rows);
+    }
+
+    /**
+     * Roll every migration back, then run them again as one batch.
+     *
+     * @return void
+     */
+    public function fresh(): void
+    {
+        $this->boot();
+        $this->rollbackMigrations($this->allRanRows(), false);
+        $this->run();
+    }
+
+    /**
+     * Roll every migration back with output, then run them again.
+     *
+     * @return void
+     */
+    public function refresh(): void
+    {
+        $this->reset();
+        $this->run();
+    }
+
+    /**
+     * @return array{table_exists: bool, ran: int, migrations: array<int, array{migration: string, batch: int|null, ran: bool}>}
      */
     public function status(): array
     {
         $this->boot();
 
-        $table = $this->getMigrationTableName();
+        $batches = $this->repository()->getMigrationBatches();
+        $migrations = [];
 
-        if (!app('db')->table_exists($table)) {
-            return ['table_exists' => false, 'version' => null, 'migrations' => []];
+        foreach ($this->migrationFiles() as $name => $path) {
+            $ran = array_key_exists($name, $batches);
+            $migrations[] = [
+                'migration' => $name,
+                'batch' => $ran ? $batches[$name] : null,
+                'ran' => $ran,
+            ];
         }
+
+        usort($migrations, function (array $left, array $right): int {
+            $leftBatch = $left['batch'] === null ? PHP_INT_MAX : $left['batch'];
+            $rightBatch = $right['batch'] === null ? PHP_INT_MAX : $right['batch'];
+
+            if ($leftBatch === $rightBatch) {
+                return strcmp($left['migration'], $right['migration']);
+            }
+
+            return $leftBatch < $rightBatch ? -1 : 1;
+        });
 
         return [
             'table_exists' => true,
-            'version' => $this->getCurrentVersion(),
-            'migrations' => $this->getMigrations(),
+            'ran' => count($batches),
+            'migrations' => $migrations,
         ];
     }
 
     /**
-     * Determine if any migrations have been run.
+     * @return bool
      */
     public function hasRunAnyMigrations(): bool
     {
-        return (int)$this->getCurrentVersion() > 0;
-    }
-
-    /**
-     * Get the current migration version from the database.
-     */
-    public function getCurrentVersion(): string
-    {
         $this->boot();
 
-        return (string)app('db')
-            ->get($this->getMigrationTableName())
-            ->result()[0]->version;
+        return $this->repository()->getRan() !== [];
     }
 
     /**
-     * Get all available migration files indexed by version.
-     */
-    public function getMigrations(): array
-    {
-        $this->boot();
-
-        return app('migration')->find_migrations();
-    }
-
-    /**
-     * Get the migration table name.
-     */
-    public function getMigrationTableName(): string
-    {
-        if ($this->migrationTable !== null) {
-            return $this->migrationTable;
-        }
-
-        $this->boot();
-
-        $ref = new \ReflectionProperty('CI_Migration', '_migration_table');
-        $ref->setAccessible(true);
-
-        return $this->migrationTable = $ref->getValue(app('migration'));
-    }
-
-    /**
-     * Set the output implementation that should be used by the console.
-     *
      * @param callable(string $text, string $color): void $handler
      * @return $this
      */
@@ -181,145 +174,374 @@ class Migrator
     }
 
     /**
-     * Execute a migration action towards a target version.
+     * @param string|null $version
+     * @return array<string, string>
      */
-    protected function execute(?string $version, string $direction): void
+    protected function pending(?string $version): array
+    {
+        $ran = $this->repository()->getRan();
+        $pending = [];
+
+        foreach ($this->migrationFiles() as $name => $path) {
+            if (in_array($name, $ran, true)) {
+                continue;
+            }
+
+            if ($version !== null && strcmp($this->migrationNumber($name), $version) > 0) {
+                continue;
+            }
+
+            $pending[$name] = $path;
+        }
+
+        return $pending;
+    }
+
+    /**
+     * @param string $name
+     * @param string $path
+     * @param int $batch
+     * @param bool $pretend
+     * @return void
+     */
+    protected function runUp(string $name, string $path, int $batch, bool $pretend = false): void
+    {
+        if ($pretend) {
+            $this->line(str_pad('Pretending:', 14) . $this->colorize($name), 'yellow');
+            $this->writeQueries($this->pretendMigration($path, 'up'));
+
+            return;
+        }
+
+        $this->line(str_pad('Migrating:', 11) . $this->colorize($name), 'yellow');
+
+        $started = microtime(true);
+        $this->runMigration($path, 'up');
+        $this->repository()->log($name, $batch);
+        $runTime = number_format(microtime(true) - $started, 2);
+
+        $this->line(str_pad('Migrated:', 11) . $this->colorize($name . ' (' . $runTime . 's)'), 'green');
+    }
+
+    /**
+     * @param array<int, object> $migrations
+     * @param bool $output
+     * @param bool $pretend
+     * @return void
+     */
+    protected function rollbackMigrations(array $migrations, bool $output = true, bool $pretend = false): void
+    {
+        if ($migrations === []) {
+            if ($output) {
+                $this->line('Nothing to rollback.', 'green');
+            }
+
+            return;
+        }
+
+        $files = $this->migrationFiles();
+
+        foreach ($migrations as $migration) {
+            $name = $migration->migration;
+
+            if (!isset($files[$name])) {
+                throw new RuntimeException('Migration not found: ' . $name);
+            }
+
+            if ($pretend) {
+                if ($output) {
+                    $this->line(str_pad('Pretending:', 14) . $this->colorize($name), 'yellow');
+                    $this->writeQueries($this->pretendMigration($files[$name], 'down'));
+                }
+
+                continue;
+            }
+
+            if ($output) {
+                $this->line(str_pad('Rolling back:', 14) . $this->colorize($name), 'yellow');
+            }
+
+            $started = microtime(true);
+            $this->runMigration($files[$name], 'down');
+            $this->repository()->delete($migration);
+
+            if ($output) {
+                $runTime = number_format(microtime(true) - $started, 2);
+                $this->line(str_pad('Rolled back:', 14) . $this->colorize($name . ' (' . $runTime . 's)'), 'green');
+            }
+        }
+    }
+
+    /**
+     * @param string $path
+     * @param string $method
+     * @return void
+     */
+    protected function runMigration(string $path, string $method): void
+    {
+        $class = $this->migrationClass($path);
+
+        if (!class_exists($class, false)) {
+            require_once $path;
+        }
+
+        if (!class_exists($class, false)) {
+            throw new RuntimeException('Migration class [' . $class . '] was not found in ' . $path . '.');
+        }
+
+        $instance = new $class();
+        $instance->{$method}();
+    }
+
+    /**
+     * Run a migration method while write queries are recorded and not executed.
+     *
+     * @param string $path
+     * @param string $method
+     * @return array<int, string>
+     */
+    protected function pretendMigration(string $path, string $method): array
+    {
+        $class = $this->migrationClass($path);
+
+        if (!class_exists($class, false)) {
+            require_once $path;
+        }
+
+        if (!class_exists($class, false)) {
+            throw new RuntimeException('Migration class [' . $class . '] was not found in ' . $path . '.');
+        }
+
+        $instance = new $class();
+        $ci = get_instance();
+        $realDb = $ci->db;
+        $realDb->reset_query();
+        $driver = $this->pretendDriver($realDb);
+        $forge = isset($ci->dbforge) ? $ci->dbforge : null;
+        $forgeProperty = null;
+        $forgeDb = null;
+
+        $ci->db = $driver;
+
+        if (is_object($forge)) {
+            $forgeProperty = $this->forgeDatabaseProperty($forge);
+            $forgeDb = $forgeProperty->getValue($forge);
+            $forgeProperty->setValue($forge, $driver);
+        }
+
+        try {
+            $instance->{$method}();
+        } finally {
+            $ci->db = $realDb;
+
+            if ($forgeProperty !== null) {
+                $forgeProperty->setValue($forge, $forgeDb);
+            }
+        }
+
+        return $driver->pretendQueries;
+    }
+
+    /**
+     * @param array<int, string> $queries
+     * @return void
+     */
+    protected function writeQueries(array $queries): void
+    {
+        foreach ($queries as $sql) {
+            $this->line('    ' . $sql);
+        }
+    }
+
+    /**
+     * @param object $db
+     * @return object
+     */
+    protected function pretendDriver($db)
+    {
+        $parent = get_class($db);
+
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $parent)) {
+            throw new RuntimeException('Cannot pretend with database driver [' . $parent . '].');
+        }
+
+        $class = 'ElegantPretend' . $parent;
+
+        if (!class_exists($class, false)) {
+            $code = 'class ' . $class . ' extends ' . $parent . ' {'
+                . 'public $pretendQueries = array();'
+                . 'public function query($sql, $binds = FALSE, $return_object = NULL) {'
+                . '$statement = $sql;'
+                . 'if ($binds !== FALSE) { $statement = $this->compile_binds($sql, $binds); }'
+                . 'if ($this->pretendIsRead($statement)) { return parent::query($sql, $binds, $return_object); }'
+                . '$this->pretendQueries[] = $statement;'
+                . 'return TRUE;'
+                . '}'
+                . 'protected function pretendIsRead($sql) {'
+                . 'return (bool) preg_match(\'/^\\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|PRAGMA)\\b/i\', $sql);'
+                . '}'
+                . '}';
+
+            try {
+                eval($code);
+            } catch (\Throwable $exception) {
+                throw new RuntimeException('Pretend is not available on this PHP build.', 0, $exception);
+            }
+        }
+
+        $pretend = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+        $reflection = new \ReflectionClass($db);
+
+        do {
+            foreach ($reflection->getProperties() as $property) {
+                if ($property->isStatic()) {
+                    continue;
+                }
+
+                $property->setAccessible(true);
+                $property->setValue($pretend, $property->getValue($db));
+            }
+
+            $reflection = $reflection->getParentClass();
+        } while ($reflection instanceof \ReflectionClass);
+
+        $pretend->pretendQueries = [];
+
+        return $pretend;
+    }
+
+    /**
+     * @param object $forge
+     * @return \ReflectionProperty
+     */
+    protected function forgeDatabaseProperty($forge): \ReflectionProperty
+    {
+        $reflection = new \ReflectionClass($forge);
+
+        while ($reflection instanceof \ReflectionClass) {
+            if ($reflection->hasProperty('db')) {
+                $property = $reflection->getProperty('db');
+                $property->setAccessible(true);
+
+                return $property;
+            }
+
+            $reflection = $reflection->getParentClass();
+        }
+
+        throw new RuntimeException('The database forge has no database connection to pretend against.');
+    }
+
+    /**
+     * @return array<int, object>
+     */
+    protected function allRanRows(): array
+    {
+        $rows = [];
+
+        foreach (array_reverse($this->repository()->getRan()) as $name) {
+            $rows[] = (object) ['migration' => $name];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function migrationFiles(): array
     {
         $this->boot();
 
-        $startTime = microtime(true);
-        $migrations = $this->getMigrations();
-        $old = $this->getCurrentVersion();
+        $files = [];
+        $path = rtrim(config_item('migration_path'), '/\\') . DIRECTORY_SEPARATOR;
 
-        if ($direction === self::DOWN
-            && $version !== null
-            && (int)$version > (int)$old
-        ) {
-            $this->line('Nothing to migrate.', 'green');
-            return;
-        }
+        foreach (glob($path . '*_*.php') as $file) {
+            $name = pathinfo($file, PATHINFO_FILENAME);
 
-        $result = $version === null
-            ? app('migration')->latest()
-            : app('migration')->version($version);
-
-        if ($result === false) {
-            show_error(app('migration')->error_string());
-        }
-
-        $current = $this->getCurrentVersion();
-        $runTime = round(microtime(true) - $startTime, 2);
-
-        if ($old === $current) {
-            if ($direction !== self::SILENT) {
-                $this->line('Nothing to migrate.', 'green');
+            if (!preg_match('/^\d{14}_\w+$/', $name)) {
+                continue;
             }
-            return;
+
+            $files[$name] = $file;
         }
 
-        if ($direction !== self::SILENT) {
-            $this->reportMigrations($old, $current, $migrations, $runTime, $direction);
-        }
+        ksort($files);
+
+        return $files;
     }
 
     /**
-     * Print which migrations were applied or rolled back.
+     * @param string $path
+     * @return string
      */
-    protected function reportMigrations(
-        string $old,
-        string $current,
-        array  $migrations,
-        float  $runTime,
-        string $direction
-    ): void
+    protected function migrationClass(string $path): string
     {
-        $ascendant = (int)$old < (int)$current;
+        $name = pathinfo($path, PATHINFO_FILENAME);
+        $parts = explode('_', $name);
+        array_shift($parts);
 
-        switch ($direction) {
-            case self::UP:
-                $affected = $this->migrationsInRange($migrations, $old, $current);
-                break;
-            case self::DOWN:
-                $affected = $this->migrationsInRange($migrations, $current, $old);
-                break;
-            default:
-                $affected = $migrations;
-        }
-
-        foreach ($affected as $version => $path) {
-            $filename = Str::before(basename($path), '.php');
-
-            if ($direction === self::UP) {
-                $this->writeMigrating($filename, $runTime);
-            } elseif ($direction === self::DOWN) {
-                $this->writeRollingBack($filename, $runTime);
-            } else {
-                $this->writeAutoLine($filename, $runTime, $ascendant, (int)$version, (int)$current);
-            }
-        }
+        return 'Migration_' . ucfirst(strtolower(implode('_', $parts)));
     }
 
     /**
-     * Write the appropriate line for an AUTO-direction operation.
+     * @param string $name
+     * @return string
      */
-    private function writeAutoLine(
-        string $filename,
-        float  $runTime,
-        bool   $ascendant,
-        int    $version,
-        int    $current
-    ): void
+    protected function migrationNumber(string $name): string
     {
-        if ($ascendant && $version <= $current) {
-            $this->writeMigrating($filename, $runTime);
-        } elseif (!$ascendant && $version > $current) {
-            $this->writeRollingBack($filename, $runTime);
-        }
+        return substr($name, 0, 14);
     }
 
     /**
-     * Return migrations in the half-open range ($from, $to] using numeric comparison.
+     * @return MigrationRepository
      */
-    protected function migrationsInRange(array $migrations, string $from, string $to): array
+    protected function repository(): MigrationRepository
     {
-        return Collection::make($migrations)
-            ->filter(fn($path, $v) => (int)$v > (int)$from && (int)$v <= (int)$to)
-            ->all();
+        return $this->repository;
     }
 
     /**
-     * Ensure the CI migration library is loaded.
+     * @return void
      */
     protected function boot(): void
     {
+        if ($this->repository === null) {
+            $this->repository = new MigrationRepository();
+            $this->repository->prepare();
+        }
+
         if (!$this->libraryLoaded) {
-            app('load')->library('migration');
+            app('load')->dbforge();
+
+            if (!class_exists('CI_Migration', false)) {
+                require_once BASEPATH . 'libraries/Migration.php';
+            }
+
             $this->libraryLoaded = true;
         }
     }
 
-    protected function writeMigrating(string $filename, float $runTime): void
-    {
-        $this->line(str_pad('Migrating:', 11) . $this->colorize($filename), 'yellow');
-        $this->line(str_pad('Migrated:', 11) . $this->colorize("{$filename} ({$runTime}s)"), 'green');
-    }
-
-    protected function writeRollingBack(string $filename, float $runTime): void
-    {
-        $this->line(str_pad('Rolling back:', 14) . $this->colorize($filename), 'yellow');
-        $this->line(str_pad('Rolled back:', 14) . $this->colorize("{$filename} ({$runTime}s)"), 'green');
-    }
-
+    /**
+     * @param string $text
+     * @param string $color
+     * @return void
+     */
     protected function line(string $text, string $color = 'white'): void
     {
         if ($this->outputHandler !== null) {
             ($this->outputHandler)($text, $color);
+
             return;
         }
 
         OutputStyle::write($text, $color);
     }
 
+    /**
+     * @param string $text
+     * @return string
+     */
     protected function colorize(string $text): string
     {
         return OutputStyle::wrap(OutputStyle::color($text, 'light_gray'), 120, 3);
