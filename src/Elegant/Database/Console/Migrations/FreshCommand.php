@@ -2,10 +2,13 @@
 
 namespace Elegant\Database\Console\Migrations;
 
+use Elegant\Console\Prohibitable;
 use Elegant\Database\Seeder;
 
 class FreshCommand extends MigrateCommand
 {
+    use Prohibitable;
+
     /**
      * The name and signature of the console command.
      *
@@ -13,7 +16,8 @@ class FreshCommand extends MigrateCommand
      */
     protected string $signature = 'migrate:fresh
                                     {--seed : Seed the database after every migration operation}
-                                    {--seeder= : The class name of the root seeder}';
+                                    {--seeder= : The class name of the root seeder}
+                                    {--force : Force the operation to run when in production}';
 
     /**
      * The default name (used for routing).
@@ -31,10 +35,14 @@ class FreshCommand extends MigrateCommand
 
     /**
      * Execute the console command.
-     * @return void
+     * @return int
      */
-    public function handle(): void
+    public function handle(): int
     {
+        if ($this->isProhibited() || !$this->confirmToProceed()) {
+            return 1;
+        }
+
         $this->migrator()->fresh();
 
         if ($this->option('seed')) {
@@ -42,5 +50,7 @@ class FreshCommand extends MigrateCommand
 
             (new Seeder)->call($class);
         }
+
+        return 0;
     }
 }

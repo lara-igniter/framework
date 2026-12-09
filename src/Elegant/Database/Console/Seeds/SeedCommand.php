@@ -3,17 +3,21 @@
 namespace Elegant\Database\Console\Seeds;
 
 use Elegant\Console\Command;
+use Elegant\Console\ConfirmableTrait;
 use Elegant\Database\Seeder;
 
 class SeedCommand extends Command
 {
+    use ConfirmableTrait;
+
     /**
      * The name and signature of the console command.
      *
      * @var string
      */
     protected string $signature = 'db:seed
-                                    {class? : The class name of the root seeder}';
+                                    {class? : The class name of the root seeder}
+                                    {--force : Force the operation to run when in production}';
 
     /**
      * The default name (used for routing).
@@ -31,13 +35,12 @@ class SeedCommand extends Command
 
     /**
      * Execute the console command.
-     * @return void
+     * @return int
      */
-    public function handle(): void
+    public function handle(): int
     {
-        if (config_item('env') === 'production' && !config_item('debug')) {
-            $this->error('Cannot seed data at production environment!');
-            return;
+        if (!$this->confirmToProceed()) {
+            return 1;
         }
 
         $class = $this->argument('class');
@@ -49,5 +52,7 @@ class SeedCommand extends Command
         }
 
         (new Seeder)->call($fullClass);
+
+        return 0;
     }
 }

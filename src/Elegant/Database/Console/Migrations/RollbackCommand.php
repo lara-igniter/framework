@@ -1,8 +1,13 @@
 <?php
 
 namespace Elegant\Database\Console\Migrations;
+
+use Elegant\Console\Prohibitable;
+
 class RollbackCommand extends MigrateCommand
 {
+    use Prohibitable;
+
     /**
      * The name and signature of the console command.
      *
@@ -11,7 +16,8 @@ class RollbackCommand extends MigrateCommand
     protected string $signature = 'migrate:rollback
                                     {--step= : The number of migrations to be reverted}
                                     {--batch= : The batch of migrations (identified by their batch number) to be reverted}
-                                    {--pretend : Dump the SQL queries that would be run}';
+                                    {--pretend : Dump the SQL queries that would be run}
+                                    {--force : Force the operation to run when in production}';
 
     /**
      * The default name (used for routing).
@@ -36,10 +42,14 @@ class RollbackCommand extends MigrateCommand
      * When both are passed, --step is used.
      * --pretend prints the SQL and leaves the database unchanged.
      *
-     * @return void
+     * @return int
      */
-    public function handle(): void
+    public function handle(): int
     {
+        if ($this->isProhibited() || !$this->confirmToProceed()) {
+            return 1;
+        }
+
         $step = $this->optionalInt($this->option('step'));
         $batch = $this->optionalInt($this->option('batch'));
 
@@ -48,6 +58,8 @@ class RollbackCommand extends MigrateCommand
         }
 
         $this->migrator()->rollback($step, $batch, (bool) $this->option('pretend'));
+
+        return 0;
     }
 
     /**

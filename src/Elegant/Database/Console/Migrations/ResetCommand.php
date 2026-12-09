@@ -2,14 +2,19 @@
 
 namespace Elegant\Database\Console\Migrations;
 
+use Elegant\Console\Prohibitable;
+
 class ResetCommand extends MigrateCommand
 {
+    use Prohibitable;
+
     /**
      * The name and signature of the console command.
      *
      * @var string
      */
-    protected string $signature = 'migrate:reset';
+    protected string $signature = 'migrate:reset
+                                    {--force : Force the operation to run when in production}';
 
     /**
      * The default name (used for routing).
@@ -27,10 +32,16 @@ class ResetCommand extends MigrateCommand
 
     /**
      * Execute the console command.
-     * @return void
+     * @return int
      */
-    public function handle(): void
+    public function handle(): int
     {
+        if ($this->isProhibited() || !$this->confirmToProceed()) {
+            return 1;
+        }
+
         $this->migrator()->reset();
+
+        return 0;
     }
 }

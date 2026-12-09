@@ -3,10 +3,13 @@
 namespace Elegant\Foundation\Console;
 
 use Elegant\Console\Command;
+use Elegant\Console\ConfirmableTrait;
 use Elegant\Support\Facades\Crypt;
 
 class KeyGenerateCommand extends Command
 {
+    use ConfirmableTrait;
+
     /**
      * The name and signature of the console command.
      *
@@ -32,18 +35,14 @@ class KeyGenerateCommand extends Command
 
     /**
      * Execute the console command.
-     * @return void
+     * @return int
      */
-    public function handle(): void
+    public function handle(): int
     {
         $key = base64_encode(Crypt::generateKey());
 
-        if (config_item('env') === 'production' && !$this->option('force')) {
-            $this->alert('Application In Production!');
-            if (!$this->confirm('Do you really wish to run this command?')) {
-                $this->warn('Command Canceled!');
-                return;
-            }
+        if (!$this->confirmToProceed()) {
+            return 1;
         }
 
         $escaped = preg_quote('=' . config_item('encryption_key'), '/');
@@ -60,5 +59,7 @@ class KeyGenerateCommand extends Command
         } else {
             $this->info('Application key set successfully.');
         }
+
+        return 0;
     }
 }
