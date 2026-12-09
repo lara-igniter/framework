@@ -2,6 +2,8 @@
 
 namespace Elegant\Database\Console\Migrations;
 
+use Elegant\Console\OutputStyle;
+
 class StatusCommand extends BaseCommand
 {
     /**
@@ -43,12 +45,14 @@ class StatusCommand extends BaseCommand
 
         foreach ($status['migrations'] as $migration) {
             $rows[] = [
-                $migration['ran'] ? 'Ran' : 'Pending',
                 $migration['migration'],
                 $migration['batch'] === null ? '' : (string) $migration['batch'],
+                $migration['ran']
+                    ? OutputStyle::color('Ran', 'green')
+                    : OutputStyle::color('Pending', 'yellow'),
             ];
         }
 
-        $this->table(['Ran?', 'Migration', 'Batch'], $rows);
+        $this->table(['Migration', 'Batch', 'Status'], $rows);
     }
 }
