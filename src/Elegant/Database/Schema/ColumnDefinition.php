@@ -34,5 +34,75 @@ use Elegant\Support\Fluent;
  */
 class ColumnDefinition extends Fluent
 {
-    //
+    /**
+     * Attributes CI dbforge accepts for this column.
+     *
+     * Fluent modifiers (`default`, `nullable`, `after`, `comment`, …) are
+     * translated here so the same definition works for CREATE TABLE and
+     * ALTER TABLE … ADD COLUMN.
+     *
+     * @param string $driver CI dbdriver (`mysqli`, `sqlite3`, …)
+     * @return array<string, mixed>
+     */
+    public function toForge(string $driver): array
+    {
+        $attributes = $this->getAttributes();
+
+        $field = [
+            'type' => $attributes['type'],
+            'null' => ! empty($attributes['nullable']),
+        ];
+
+        if (isset($attributes['constraint']) && $attributes['constraint'] !== '') {
+            $field['constraint'] = $attributes['constraint'];
+        }
+
+        if (! empty($attributes['unsigned'])) {
+            $field['unsigned'] = true;
+        }
+
+        if (! empty($attributes['auto_increment']) || ! empty($attributes['autoIncrement'])) {
+            $field['auto_increment'] = true;
+        }
+
+        if (array_key_exists('default', $attributes) && $attributes['default'] !== null) {
+            $field['default'] = $attributes['default'];
+        }
+
+        if (! empty($attributes['useCurrentOnUpdate'])) {
+            $field['default'] = $driver === 'sqlite3'
+                ? 'CURRENT_TIMESTAMP'
+                : 'CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP';
+            $field['not_escape_string'] = true;
+        } elseif (! empty($attributes['useCurrent'])) {
+            $field['default'] = 'CURRENT_TIMESTAMP';
+            $field['not_escape_string'] = true;
+        }
+
+        if (isset($attributes['comment']) && $attributes['comment'] !== '') {
+            $field['comment'] = $attributes['comment'];
+        }
+
+        if (isset($attributes['after']) && $attributes['after'] !== '') {
+            $field['after'] = $attributes['after'];
+        } elseif (! empty($attributes['first'])) {
+            $field['first'] = true;
+        }
+
+        if (isset($attributes['unique']) && $attributes['unique'] === true) {
+            $field['unique'] = true;
+        }
+
+        foreach (['charset', 'collation', 'storedAs', 'virtualAs'] as $attribute) {
+            if (isset($attributes[$attribute]) && $attributes[$attribute] !== '') {
+                $field[$attribute] = $attributes[$attribute];
+            }
+        }
+
+        if (! empty($attributes['invisible'])) {
+            $field['invisible'] = true;
+        }
+
+        return $field;
+    }
 }

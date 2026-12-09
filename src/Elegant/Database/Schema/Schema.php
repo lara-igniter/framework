@@ -29,18 +29,87 @@ class Schema
         'tinyint' => 'TINYINT'
     );
 
-    public static function create($table_name, Closure $callback)
+    /**
+     * Create a new table.
+     *
+     * @param string $table
+     * @param Closure $callback
+     * @return void
+     */
+    public static function create($table, Closure $callback)
     {
-        $table_definition = new Blueprint($table_name);
+        $blueprint = new Blueprint($table);
 
-        $callback($table_definition);
+        $blueprint->create();
 
-        $table_definition->createTable();
+        $callback($blueprint);
+
+        $blueprint->build();
     }
 
-    public static function dropIfExist($table_name)
+    /**
+     * Modify an existing table.
+     *
+     * Column methods are the same ones used by {@see create()}: a call such as
+     * `$table->boolean('is_draft')->default(false)->after('notes')` adds the
+     * column. Drop and index commands run in the same callback.
+     *
+     * @param string $table
+     * @param Closure $callback
+     * @return void
+     */
+    public static function table($table, Closure $callback)
     {
-        (new Blueprint($table_name))->dropTable(true);
+        $blueprint = new Blueprint($table);
+
+        $callback($blueprint);
+
+        $blueprint->build();
+    }
+
+    /**
+     * Drop a table.
+     *
+     * @param string $table
+     * @return void
+     */
+    public static function drop($table)
+    {
+        (new Blueprint($table))->dropTable(false);
+    }
+
+    /**
+     * Drop a table if it exists.
+     *
+     * @param string $table
+     * @return void
+     */
+    public static function dropIfExists($table)
+    {
+        (new Blueprint($table))->dropTable(true);
+    }
+
+    /**
+     * @param string $table
+     * @return void
+     */
+    public static function dropIfExist($table)
+    {
+        static::dropIfExists($table);
+    }
+
+    /**
+     * Drop columns from an existing table.
+     *
+     * @param string $table
+     * @param string|array $columns
+     * @return void
+     */
+    public static function dropColumns($table, $columns)
+    {
+        static::table($table, function (Blueprint $blueprint) use ($columns) {
+            $blueprint->dropColumn($columns);
+        });
     }
 
     static public function addColumn($table, $name, $type, $options = [], $after_column = '')
@@ -58,38 +127,38 @@ class Schema
             return;
         }
 
-        ci()->load->dbforge();
+        app('load')->dbforge();
 
-        ci()->dbforge->add_column($table, array($name => array_merge($column, $options)), $after_column);
+        app('dbforge')->add_column($table, array($name => array_merge($column, $options)), $after_column);
     }
 
     public static function removeColumn($table, $name)
     {
-        ci()->load->dbforge();
+        app('load')->dbforge();
 
-        ci()->dbforge->drop_column($table, $name);
+        app('dbforge')->drop_column($table, $name);
     }
 
     static public function renameColumn($table, $name, $new_name)
     {
-        ci()->load->dbforge();
+        app('load')->dbforge();
 
-        $field_data = ci()->db->field_data($table);
+        $field_data = app('db')->field_data($table);
         $types = [];
 
         foreach ($field_data as $col) {
             $types[$col->name] = $col->type;
         }
 
-        ci()->dbforge->modify_column($table, [$name => ['name' => $new_name, 'type' => $types[$name]]]);
+        app('dbforge')->modify_column($table, [$name => ['name' => $new_name, 'type' => $types[$name]]]);
     }
 
     static public function modifyColumn($table, $name, $type, $options = array())
     {
         $column = ['type' => self::$types[strtolower($type)]];
 
-        ci()->load->dbforge();
+        app('load')->dbforge();
 
-        ci()->dbforge->modify_column($table, [$name => array_merge($column, $options)]);
+        app('dbforge')->modify_column($table, [$name => array_merge($column, $options)]);
     }
 }

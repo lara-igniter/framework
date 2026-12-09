@@ -1,24 +1,16 @@
 <?php
 
-/**
- * @property mixed $load
- * @property CI_DB_forge $dbforge
- */
+use Elegant\Database\Schema\Blueprint;
+use Elegant\Database\Schema\Schema;
+
 class Migration_{{ name }} extends CI_Migration
 {
     /**
-	 * Name of the table to be used in this migration!
-	 *
-	 * @var string
-	 */
-	protected string $table = '{{ table }}';
-
-	public function __construct()
-	{
-		parent::__construct();
-
-        $this->load->dbforge();
-    }
+     * Name of the table to be used in this migration!
+     *
+     * @var string
+     */
+    protected string $table = '{{ table }}';
 
     /**
      * Run the migrations.
@@ -27,7 +19,9 @@ class Migration_{{ name }} extends CI_Migration
      */
     public function up()
     {
-        //
+        Schema::table($this->table, function (Blueprint $table) {
+            //
+        });
     }
 
     /**
@@ -37,6 +31,8 @@ class Migration_{{ name }} extends CI_Migration
      */
     public function down()
     {
-        //
+        Schema::table($this->table, function (Blueprint $table) {
+            //
+        });
     }
 }

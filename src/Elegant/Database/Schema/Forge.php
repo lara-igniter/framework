@@ -382,7 +382,11 @@ abstract class Forge
         }
 
         if (($result = $this->db->query($sql)) !== false) {
-            empty($this->db->data_cache['table_names']) or $this->db->data_cache['table_names'][] = $table;
+            // An empty cached list is still a cache. `empty()` skipped the
+            // append, so table_exists() kept reporting the new table as missing.
+            if (isset($this->db->data_cache['table_names']) && is_array($this->db->data_cache['table_names'])) {
+                $this->db->data_cache['table_names'][] = $table;
+            }
 
             // Most databases don't support creating indexes from within the CREATE TABLE statement
             if (!empty($this->keys)) {
@@ -2322,6 +2326,14 @@ abstract class Forge
                 $field['comment'] = $this->db->escape($attributes['COMMENT']);
             }
 
+            $this->applyExtendedColumnAttributes($attributes, $field);
+
+            if (isset($attributes['AFTER'])) {
+                $field['after'] = $attributes['AFTER'];
+            } elseif (!empty($attributes['FIRST'])) {
+                $field['first'] = true;
+            }
+
             if (isset($attributes['TYPE']) && !empty($attributes['CONSTRAINT'])) {
                 switch (strtoupper($attributes['TYPE'])) {
                     case 'ENUM':
@@ -2410,6 +2422,8 @@ abstract class Forge
                 $field['comment'] = $this->db->escape($attributes['COMMENT']);
             }
 
+            $this->applyExtendedColumnAttributes($attributes, $field);
+
             if (isset($attributes['TYPE']) && !empty($attributes['CONSTRAINT'])) {
                 switch (strtoupper($attributes['TYPE'])) {
                     case 'ENUM':
@@ -2441,11 +2455,77 @@ abstract class Forge
     {
         return $this->db->escape_identifiers($field['name'])
             . ' ' . $field['type'] . $field['length']
+            . $this->columnModifiers($field)
             . $field['unsigned']
             . $field['default']
             . $field['null']
             . $field['auto_increment']
             . $field['unique'];
+    }
+
+    /**
+     * Copy fluent column modifiers onto the processed field.
+     *
+     * @param array<string, mixed> $attributes
+     * @param array<string, mixed> $field
+     * @return void
+     */
+    protected function applyExtendedColumnAttributes(array $attributes, array &$field): void
+    {
+        if (! empty($attributes['CHARSET'])) {
+            $field['charset'] = $attributes['CHARSET'];
+        }
+
+        if (! empty($attributes['COLLATION'])) {
+            $field['collation'] = $attributes['COLLATION'];
+        }
+
+        if (! empty($attributes['INVISIBLE'])) {
+            $field['invisible'] = true;
+        }
+
+        if (! empty($attributes['STOREDAS'])) {
+            $field['stored_as'] = $attributes['STOREDAS'];
+        }
+
+        if (! empty($attributes['VIRTUALAS'])) {
+            $field['virtual_as'] = $attributes['VIRTUALAS'];
+        }
+    }
+
+    /**
+     * MySQL fragments for charset, collation, generated columns, and invisible.
+     *
+     * @param array<string, mixed> $field
+     * @return string
+     */
+    protected function columnModifiers(array $field): string
+    {
+        if ($this->db->dbdriver === 'sqlite3') {
+            return '';
+        }
+
+        $sql = '';
+
+        if (! empty($field['charset'])) {
+            $sql .= ' CHARACTER SET ' . $field['charset'];
+        }
+
+        if (! empty($field['collation'])) {
+            $sql .= ' COLLATE ' . $field['collation'];
+        }
+
+        if (! empty($field['stored_as'])) {
+            $sql .= ' GENERATED ALWAYS AS (' . $field['stored_as'] . ') STORED';
+        } elseif (! empty($field['virtual_as'])) {
+            $sql .= ' GENERATED ALWAYS AS (' . $field['virtual_as'] . ') VIRTUAL';
+        }
+
+        if (! empty($field['invisible'])) {
+            $sql .= ' INVISIBLE';
+        }
+
+        return $sql;
     }
 
     // --------------------------------------------------------------------

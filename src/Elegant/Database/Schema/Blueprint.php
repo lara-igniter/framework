@@ -2,7 +2,10 @@
 
 namespace Elegant\Database\Schema;
 
+use Closure;
+use Elegant\Support\Arr;
 use Elegant\Support\Traits\Macroable;
+use RuntimeException;
 
 class Blueprint
 {
@@ -23,36 +26,95 @@ class Blueprint
     protected $columns = [];
 
     /**
-     * The keys that should be added to the table.
+     * Whether this blueprint creates a table.
      *
-     * @var array []
+     * @var bool
      */
-    protected $keys = [];
+    protected $creating = false;
 
+    /**
+     * Column that following columns should be placed after.
+     *
+     * @var string|null
+     */
+    protected $after;
+
+    /**
+     * Index, unique, primary, and drop commands.
+     *
+     * @var array<int, array<string, mixed>>
+     */
+    protected $commands = [];
+
+    /**
+     * MySQL storage engine used when creating the table.
+     *
+     * @var string|null
+     */
+    public $engine;
+
+    /**
+     * Character set used when creating the table.
+     *
+     * @var string|null
+     */
+    public $charset;
+
+    /**
+     * Collation used when creating the table.
+     *
+     * @var string|null
+     */
+    public $collation;
 
     public function __construct($table)
     {
         $this->table = $table;
     }
 
-    public function createTable()
+    /**
+     * Indicate that the blueprint creates a new table.
+     *
+     * @return $this
+     */
+    public function create()
     {
-        ci()->load->dbforge();
+        $this->creating = true;
 
-        ci()->dbforge->add_field($this->getColumns());
+        return $this;
+    }
 
-        foreach ($this->getKeys() as $key => $primary) {
-            ci()->dbforge->add_key($key, $primary);
+    /**
+     * Execute the blueprint against the database.
+     *
+     * @return void
+     */
+    public function build(): void
+    {
+        $this->pullFluentIndexes();
+
+        app('load')->dbforge();
+
+        if ($this->creating) {
+            $this->buildCreate();
+
+            return;
         }
 
-        ci()->dbforge->create_table($this->getTable());
+        $this->buildAlter();
+    }
+
+    public function createTable()
+    {
+        $this->create();
+        $this->build();
     }
 
     public function dropTable($exists = false)
     {
-        ci()->load->dbforge();
+        app('load')->dbforge();
 
-        ci()->dbforge->drop_table($this->getTable(), $exists);
+        app('dbforge')->drop_table($this->getTable(), $exists);
     }
 
     /**
@@ -171,8 +233,6 @@ class Blueprint
     public function string(string $column, int $length = null)
     {
         $length = $length ?: Schema::$defaultStringLength;
-
-//        return $this->addColumn('string', $column, compact('length'));
 
         return $this->addColumn('VARCHAR', $column, [
             'constraint' => $length
@@ -364,15 +424,39 @@ class Blueprint
     }
 
 
-    // TODO: Make fk keys work
+    /**
+     * Create a new unsigned big integer foreign ID column.
+     *
+     * @param string $column
+     * @return ForeignIdColumnDefinition
+     */
     public function foreignId($column)
     {
-        //
+        return $this->addForeignIdColumn('BIGINT', $column, [
+            'unsigned' => true,
+        ]);
     }
 
+    /**
+     * Create a foreign ID column for the given model.
+     *
+     * @param object|string $model
+     * @param string|null $column
+     * @return ForeignIdColumnDefinition
+     */
     public function foreignIdFor($model, $column = null)
     {
-        //
+        if (is_string($model)) {
+            $model = new $model;
+        }
+
+        $name = $column ?: $model->getForeignKey();
+
+        if (method_exists($model, 'getKeyType') && $model->getKeyType() !== 'int') {
+            return $this->foreignUuid($name);
+        }
+
+        return $this->foreignId($name);
     }
 
     /**
@@ -403,10 +487,13 @@ class Blueprint
      */
     public function double(string $column, int $total = null, int $places = null, bool $unsigned = false)
     {
-        return $this->addColumn('DOUBLE', $column, [
-            'constraint' => $total . ',' . $places,
-            'unsigned' => $unsigned
-        ]);
+        $parameters = ['unsigned' => $unsigned];
+
+        if ($total !== null && $places !== null) {
+            $parameters['constraint'] = $total . ',' . $places;
+        }
+
+        return $this->addColumn('DOUBLE', $column, $parameters);
     }
 
     /**
@@ -473,40 +560,58 @@ class Blueprint
      */
     public function boolean(string $column)
     {
-        return $this->addColumn('TINYINT', $column);
+        return $this->addColumn('TINYINT', $column, [
+            'constraint' => 1,
+        ]);
     }
 
     /**
      * Create a new enum column on the table.
+     *
+     * @param string $column
+     * @param array $allowed
+     * @return ColumnDefinition
      */
-//    public function enum($column, array $allowed)
-//    {
-//        return $this->addColumn('enum', $column, compact('allowed'));
-//    }
+    public function enum($column, array $allowed)
+    {
+        return $this->addColumn('ENUM(' . $this->quoteAllowed($allowed) . ')', $column);
+    }
 
     /**
      * Create a new set column on the table.
+     *
+     * @param string $column
+     * @param array $allowed
+     * @return ColumnDefinition
      */
-//    public function set($column, array $allowed)
-//    {
-//        return $this->addColumn('set', $column, compact('allowed'));
-//    }
+    public function set($column, array $allowed)
+    {
+        return $this->addColumn('SET(' . $this->quoteAllowed($allowed) . ')', $column);
+    }
 
     /**
      * Create a new json column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
      */
-//    public function json($column)
-//    {
-//        return $this->addColumn('json', $column);
-//    }
+    public function json($column)
+    {
+        return $this->addColumn('JSON', $column);
+    }
 
     /**
      * Create a new jsonb column on the table.
+     *
+     * MySQL stores this as JSON.
+     *
+     * @param string $column
+     * @return ColumnDefinition
      */
-//    public function jsonb($column)
-//    {
-//        return $this->addColumn('jsonb', $column);
-//    }
+    public function jsonb($column)
+    {
+        return $this->json($column);
+    }
 
     /**
      * Create a new date column on the table.
@@ -524,107 +629,386 @@ class Blueprint
      */
     public function dateTime($column, $precision = 0)
     {
-        return $this->addColumn('DATETIME', $column, [
-            'precision' => $precision
-        ]);
+        $type = $precision ? 'DATETIME(' . $precision . ')' : 'DATETIME';
+
+        return $this->addColumn($type, $column);
     }
 
     /**
      * Create a new date-time column (with time zone) on the table.
+     *
+     * MySQL stores this as DATETIME.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function dateTimeTz($column, $precision = 0)
-//    {
-//        return $this->addColumn('dateTimeTz', $column, compact('precision'));
-//    }
+    public function dateTimeTz($column, $precision = 0)
+    {
+        return $this->dateTime($column, $precision);
+    }
 
     /**
      * Create a new time column on the table.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function time($column, $precision = 0)
-//    {
-//        return $this->addColumn('time', $column, compact('precision'));
-//    }
+    public function time($column, $precision = 0)
+    {
+        $type = $precision ? 'TIME(' . $precision . ')' : 'TIME';
+
+        return $this->addColumn($type, $column);
+    }
 
     /**
      * Create a new time column (with time zone) on the table.
+     *
+     * MySQL stores this as TIME.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function timeTz($column, $precision = 0)
-//    {
-//        return $this->addColumn('timeTz', $column, compact('precision'));
-//    }
+    public function timeTz($column, $precision = 0)
+    {
+        return $this->time($column, $precision);
+    }
 
     /**
      * Create a new timestamp column on the table.
      *
      * @param string $column
-     * @param array $options
+     * @param int $precision
      * @return ColumnDefinition
      */
-    public function timestamp(string $column, array $options = [])
+    public function timestamp(string $column, $precision = 0)
     {
-        return $this->addColumn('TIMESTAMP', $column, $options);
+        $type = $precision ? 'TIMESTAMP(' . $precision . ')' : 'TIMESTAMP';
+
+        return $this->addColumn($type, $column);
     }
 
     /**
      * Create a new timestamp (with time zone) column on the table.
+     *
+     * MySQL stores this as TIMESTAMP.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function timestampTz($column, $precision = 0)
-//    {
-//        return $this->addColumn('timestampTz', $column, compact('precision'));
-//    }
+    public function timestampTz($column, $precision = 0)
+    {
+        return $this->timestamp($column, $precision);
+    }
 
     /**
      * Add nullable creation and update timestamps to the table.
      *
      * @return void
      */
-    public function timestamps()
+    public function timestamps($precision = 0)
     {
-        $this->timestamp('created_at', [
-            'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP' => true
-        ]);
+        $this->timestamp('created_at', $precision)->nullable();
 
-        $this->timestamp('updated_at', [
-            'TIMESTAMP ON UPDATE CURRENT_TIMESTAMP NULL DEFAULT NULL' => true
-        ]);
-
-//        $this->timestamp('created_at', $precision)->nullable();
-//        $this->timestamp('updated_at', $precision)->nullable();
+        $this->timestamp('updated_at', $precision)->nullable();
     }
 
     /**
-     * Add nullable creation and update timestamps to the table.
+     * Alias for timestamps().
+     *
+     * @param int $precision
+     * @return void
      */
-//    public function nullableTimestamps($precision = 0)
-//    {
-//        $this->timestamps($precision);
-//    }
+    public function nullableTimestamps($precision = 0)
+    {
+        $this->timestamps($precision);
+    }
 
     /**
-     * Add creation and update timestampTz columns to the table.
+     * Add nullable creation and update timestampTz columns to the table.
+     *
+     * @param int $precision
+     * @return void
      */
-//    public function timestampsTz($precision = 0)
-//    {
-//        $this->timestampTz('created_at', $precision)->nullable();
-//
-//        $this->timestampTz('updated_at', $precision)->nullable();
-//    }
+    public function timestampsTz($precision = 0)
+    {
+        $this->timestampTz('created_at', $precision)->nullable();
+
+        $this->timestampTz('updated_at', $precision)->nullable();
+    }
 
     /**
-     * Add a "deleted at" timestamp for the table.
+     * Add a nullable "deleted at" timestamp for the table.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function softDeletes($column = 'deleted_at', $precision = 0)
-//    {
-//        return $this->timestamp($column, $precision)->nullable();
-//    }
+    public function softDeletes($column = 'deleted_at', $precision = 0)
+    {
+        return $this->timestamp($column, $precision)->nullable();
+    }
 
     /**
-     * Add a "deleted at" timestampTz for the table.
+     * Add a nullable "deleted at" timestampTz for the table.
+     *
+     * @param string $column
+     * @param int $precision
+     * @return ColumnDefinition
      */
-//    public function softDeletesTz($column = 'deleted_at', $precision = 0)
-//    {
-//        return $this->timestampTz($column, $precision)->nullable();
-//    }
+    public function softDeletesTz($column = 'deleted_at', $precision = 0)
+    {
+        return $this->timestampTz($column, $precision)->nullable();
+    }
+
+    /**
+     * Create a new year column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function year($column)
+    {
+        return $this->addColumn('YEAR', $column);
+    }
+
+    /**
+     * Create a new binary column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function binary($column)
+    {
+        return $this->addColumn('BLOB', $column);
+    }
+
+    /**
+     * Create a new uuid column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function uuid($column)
+    {
+        return $this->char($column, 36);
+    }
+
+    /**
+     * Create a new UUID foreign key column.
+     *
+     * @param string $column
+     * @return ForeignIdColumnDefinition
+     */
+    public function foreignUuid($column)
+    {
+        return $this->addForeignIdColumn('CHAR', $column, [
+            'constraint' => 36,
+        ]);
+    }
+
+    /**
+     * Create a new IP address column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function ipAddress($column)
+    {
+        return $this->string($column, 45);
+    }
+
+    /**
+     * Create a new MAC address column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function macAddress($column)
+    {
+        return $this->string($column, 17);
+    }
+
+    /**
+     * Create a new geometry column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function geometry($column)
+    {
+        return $this->addColumn('GEOMETRY', $column);
+    }
+
+    /**
+     * Create a new point column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function point($column)
+    {
+        return $this->addColumn('POINT', $column);
+    }
+
+    /**
+     * Create a new linestring column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function lineString($column)
+    {
+        return $this->addColumn('LINESTRING', $column);
+    }
+
+    /**
+     * Create a new polygon column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function polygon($column)
+    {
+        return $this->addColumn('POLYGON', $column);
+    }
+
+    /**
+     * Create a new geometry collection column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function geometryCollection($column)
+    {
+        return $this->addColumn('GEOMETRYCOLLECTION', $column);
+    }
+
+    /**
+     * Create a new multipoint column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function multiPoint($column)
+    {
+        return $this->addColumn('MULTIPOINT', $column);
+    }
+
+    /**
+     * Create a new multilinestring column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function multiLineString($column)
+    {
+        return $this->addColumn('MULTILINESTRING', $column);
+    }
+
+    /**
+     * Create a new multipolygon column on the table.
+     *
+     * @param string $column
+     * @return ColumnDefinition
+     */
+    public function multiPolygon($column)
+    {
+        return $this->addColumn('MULTIPOLYGON', $column);
+    }
+
+    /**
+     * Add the columns for a polymorphic relation.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function morphs($name, $indexName = null)
+    {
+        $this->numericMorphs($name, $indexName);
+    }
+
+    /**
+     * Add nullable columns for a polymorphic relation.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function nullableMorphs($name, $indexName = null)
+    {
+        $this->nullableNumericMorphs($name, $indexName);
+    }
+
+    /**
+     * Add numeric polymorphic columns.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function numericMorphs($name, $indexName = null)
+    {
+        $this->string($name . '_type');
+        $this->unsignedBigInteger($name . '_id');
+        $this->index([$name . '_type', $name . '_id'], $indexName);
+    }
+
+    /**
+     * Add nullable numeric polymorphic columns.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function nullableNumericMorphs($name, $indexName = null)
+    {
+        $this->string($name . '_type')->nullable();
+        $this->unsignedBigInteger($name . '_id')->nullable();
+        $this->index([$name . '_type', $name . '_id'], $indexName);
+    }
+
+    /**
+     * Add UUID polymorphic columns.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function uuidMorphs($name, $indexName = null)
+    {
+        $this->string($name . '_type');
+        $this->uuid($name . '_id');
+        $this->index([$name . '_type', $name . '_id'], $indexName);
+    }
+
+    /**
+     * Add nullable UUID polymorphic columns.
+     *
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function nullableUuidMorphs($name, $indexName = null)
+    {
+        $this->string($name . '_type')->nullable();
+        $this->uuid($name . '_id')->nullable();
+        $this->index([$name . '_type', $name . '_id'], $indexName);
+    }
+
+    /**
+     * Add a nullable remember_token column.
+     *
+     * @return ColumnDefinition
+     */
+    public function rememberToken()
+    {
+        return $this->string('remember_token', 100)->nullable();
+    }
 
     /**
      * @param $type
@@ -634,53 +1018,320 @@ class Blueprint
      */
     public function addColumn($type, $name, array $parameters = [])
     {
-//        return $this->columns[$name] = array_merge(compact('type'), $parameters);
-
-        return $this->addColumnDefinition($name, new ColumnDefinition(
-            array_merge(compact('type'), $parameters)
+        return $this->addColumnDefinition(new ColumnDefinition(
+            array_merge(compact('type', 'name'), $parameters)
         ));
     }
 
     /**
-     * @param $name
-     * @param $definition
+     * @param ColumnDefinition $definition
      * @return ColumnDefinition
      */
-    protected function addColumnDefinition($name, $definition)
+    protected function addColumnDefinition(ColumnDefinition $definition)
     {
-        $this->columns[$name] = $definition->attributes;
+        $this->columns[$definition->name] = $definition;
 
+        if ($this->after) {
+            $definition->after($this->after);
 
-//        if ($this->after) {
-//            $definition->after($this->after);
-//
-//            $this->after = $definition->name;
-//        }
+            $this->after = $definition->name;
+        }
 
-        return $this->columns[$name];
+        return $definition;
     }
 
     /**
-     * Specify the primary key for the table.
+     * Place every column added inside the callback after the given column.
      *
      * @param string $column
+     * @param Closure $callback
      * @return void
      */
-    public function primary(string $column)
+    public function after($column, Closure $callback)
     {
-        $this->index($column, TRUE);
+        $this->after = $column;
+
+        $callback($this);
+
+        $this->after = null;
+    }
+
+    /**
+     * Remove a column from the blueprint before it is built.
+     *
+     * @param string $name
+     * @return $this
+     */
+    public function removeColumn($name)
+    {
+        unset($this->columns[$name]);
+
+        return $this;
+    }
+
+    /**
+     * Specify the primary key(s) for the table.
+     *
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    public function primary($columns, $name = null)
+    {
+        return $this->indexCommand('primary', $columns, $name);
     }
 
     /**
      * Specify an index for the table.
      *
-     * @param string $column
-     * @param bool $primary
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    public function index($columns, $name = null)
+    {
+        return $this->indexCommand('index', $columns, $name);
+    }
+
+    /**
+     * Specify a unique index for the table.
+     *
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    public function unique($columns, $name = null)
+    {
+        return $this->indexCommand('unique', $columns, $name);
+    }
+
+    /**
+     * Specify a fulltext index for the table.
+     *
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    public function fulltext($columns, $name = null)
+    {
+        return $this->indexCommand('fulltext', $columns, $name);
+    }
+
+    /**
+     * Specify a spatial index for the table.
+     *
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    public function spatialIndex($columns, $name = null)
+    {
+        return $this->indexCommand('spatialIndex', $columns, $name);
+    }
+
+    /**
+     * Add a foreign key constraint.
+     *
+     * @param string|array $columns
+     * @param string|null $name
+     * @return ForeignKeyDefinition
+     */
+    public function foreign($columns, $name = null)
+    {
+        $this->commands[] = [
+            'name' => 'foreign',
+            'columns' => Arr::wrap($columns),
+            'index' => $name,
+            'references' => [],
+            'on' => null,
+            'onDelete' => null,
+            'onUpdate' => null,
+        ];
+
+        $index = count($this->commands) - 1;
+
+        return new ForeignKeyDefinition($this->commands[$index]);
+    }
+
+    /**
+     * Drop one or more columns from the table.
+     *
+     * @param string|array $columns
+     * @return $this
+     */
+    public function dropColumn($columns)
+    {
+        $columns = is_array($columns) ? $columns : func_get_args();
+
+        $this->commands[] = [
+            'name' => 'dropColumn',
+            'columns' => array_values($columns),
+        ];
+
+        return $this;
+    }
+
+    /**
      * @return void
      */
-    public function index(string $column, bool $primary = false)
+    public function dropTimestamps()
     {
-        $this->keys[$column] = $primary;
+        $this->dropColumn('created_at', 'updated_at');
+    }
+
+    /**
+     * @return void
+     */
+    public function dropTimestampsTz()
+    {
+        $this->dropTimestamps();
+    }
+
+    /**
+     * @param string $column
+     * @return void
+     */
+    public function dropSoftDeletes($column = 'deleted_at')
+    {
+        $this->dropColumn($column);
+    }
+
+    /**
+     * @param string $column
+     * @return void
+     */
+    public function dropSoftDeletesTz($column = 'deleted_at')
+    {
+        $this->dropSoftDeletes($column);
+    }
+
+    /**
+     * @return void
+     */
+    public function dropRememberToken()
+    {
+        $this->dropColumn('remember_token');
+    }
+
+    /**
+     * @param string $name
+     * @param string|null $indexName
+     * @return void
+     */
+    public function dropMorphs($name, $indexName = null)
+    {
+        $this->dropIndex($indexName ?: $this->indexName('index', [$name . '_type', $name . '_id'], null));
+
+        $this->dropColumn($name . '_type', $name . '_id');
+    }
+
+    /**
+     * @param string|array|null $index
+     * @return $this
+     */
+    public function dropPrimary($index = null)
+    {
+        $this->commands[] = [
+            'name' => 'dropPrimary',
+            'index' => $index,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param string|array $index
+     * @return $this
+     */
+    public function dropUnique($index)
+    {
+        return $this->dropIndex($this->indexIdentifier($index, 'unique'));
+    }
+
+    /**
+     * @param string|array $index
+     * @return $this
+     */
+    public function dropIndex($index)
+    {
+        $this->commands[] = [
+            'name' => 'dropIndex',
+            'index' => $this->indexIdentifier($index, 'index'),
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param string|array $index
+     * @return $this
+     */
+    public function dropForeign($index)
+    {
+        $this->commands[] = [
+            'name' => 'dropForeign',
+            'index' => $this->indexIdentifier($index, 'foreign'),
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param string $column
+     * @return $this
+     */
+    public function dropConstrainedForeignId($column)
+    {
+        $this->dropForeign([$column]);
+
+        return $this->dropColumn($column);
+    }
+
+    /**
+     * @param string $from
+     * @param string $to
+     * @return $this
+     */
+    public function renameColumn($from, $to)
+    {
+        $this->commands[] = [
+            'name' => 'renameColumn',
+            'from' => $from,
+            'to' => $to,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param string $to
+     * @return $this
+     */
+    public function rename($to)
+    {
+        $this->commands[] = [
+            'name' => 'rename',
+            'to' => $to,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param string $type
+     * @param string|array $columns
+     * @param string|null $name
+     * @return $this
+     */
+    protected function indexCommand(string $type, $columns, $name = null)
+    {
+        $this->commands[] = [
+            'name' => $type,
+            'columns' => Arr::wrap($columns),
+            'index' => $name,
+        ];
+
+        return $this;
     }
 
     /**
@@ -694,16 +1345,6 @@ class Blueprint
     }
 
     /**
-     * Get the keys on the blueprint.
-     *
-     * @return array []
-     */
-    public function getKeys(): array
-    {
-        return $this->keys;
-    }
-
-    /**
      * Get the table the blueprint describes.
      *
      * @return string
@@ -711,5 +1352,404 @@ class Blueprint
     public function getTable(): string
     {
         return $this->table;
+    }
+
+    /**
+     * Turn column modifiers such as `->index()` into blueprint commands.
+     *
+     * @return void
+     */
+    protected function pullFluentIndexes(): void
+    {
+        foreach ($this->columns as $column) {
+            if ($column->primary === true) {
+                $this->primary($column->name);
+                $column->primary = false;
+            }
+
+            if ($column->index === true) {
+                $this->index($column->name);
+                $column->index = false;
+            } elseif (is_string($column->index) && $column->index !== '') {
+                $this->index($column->name, $column->index);
+                $column->index = false;
+            }
+
+            if (is_string($column->unique) && $column->unique !== '') {
+                $this->unique($column->name, $column->unique);
+                $column->unique = false;
+            }
+
+            $this->pullNamedIndex($column, 'fulltext');
+            $this->pullNamedIndex($column, 'spatialIndex');
+        }
+    }
+
+    /**
+     * @param ColumnDefinition $column
+     * @param string $type
+     * @return void
+     */
+    protected function pullNamedIndex(ColumnDefinition $column, string $type): void
+    {
+        $value = $column->{$type};
+
+        if ($value === true) {
+            $this->{$type}($column->name);
+            $column->{$type} = false;
+        } elseif (is_string($value) && $value !== '') {
+            $this->{$type}($column->name, $value);
+            $column->{$type} = false;
+        }
+    }
+
+    /**
+     * @return void
+     */
+    protected function buildCreate(): void
+    {
+        $forge = app('dbforge');
+
+        foreach ($this->columns as $column) {
+            $forge->add_field([
+                $column->name => $column->toForge($this->driver()),
+            ]);
+        }
+
+        foreach ($this->commands as $command) {
+            if ($command['name'] === 'primary') {
+                $forge->add_key($command['columns'], true);
+            } elseif ($command['name'] === 'index') {
+                $columns = $command['columns'];
+                $forge->add_key(count($columns) === 1 ? $columns[0] : $columns, false);
+            }
+        }
+
+        $attributes = $this->tableAttributes();
+
+        if ($forge->create_table($this->table, true, $attributes) === false) {
+            throw new RuntimeException('Unable to create table [' . $this->table . '].');
+        }
+
+        foreach ($this->commands as $command) {
+            if (in_array($command['name'], ['unique', 'fulltext', 'spatialIndex'], true)) {
+                $this->createIndex($command);
+            } elseif ($command['name'] === 'foreign') {
+                $this->addForeign($command);
+            }
+        }
+    }
+
+    /**
+     * @return void
+     */
+    protected function buildAlter(): void
+    {
+        $forge = app('dbforge');
+        $add = [];
+        $change = [];
+
+        foreach ($this->columns as $column) {
+            $definition = $column->toForge($this->driver());
+
+            if ($column->change) {
+                $change[$column->name] = $definition;
+            } else {
+                $add[$column->name] = $definition;
+            }
+        }
+
+        if ($add !== [] && $forge->add_column($this->table, $add) === false) {
+            throw new RuntimeException('Unable to add columns on [' . $this->table . '].');
+        }
+
+        if ($change !== [] && $forge->modify_column($this->table, $change) === false) {
+            throw new RuntimeException('Unable to change columns on [' . $this->table . '].');
+        }
+
+        $drop = [];
+
+        foreach ($this->commands as $command) {
+            if ($command['name'] === 'dropColumn') {
+                $drop = array_merge($drop, $command['columns']);
+
+                continue;
+            }
+
+            if ($command['name'] === 'primary') {
+                $this->addPrimary($command);
+
+                continue;
+            }
+
+            if (in_array($command['name'], ['index', 'unique', 'fulltext', 'spatialIndex'], true)) {
+                $this->createIndex($command);
+
+                continue;
+            }
+
+            if ($command['name'] === 'foreign') {
+                $this->addForeign($command);
+
+                continue;
+            }
+
+            if ($command['name'] === 'dropIndex') {
+                $this->dropIndexByName($command['index']);
+
+                continue;
+            }
+
+            if ($command['name'] === 'dropPrimary') {
+                $this->dropPrimaryKey();
+
+                continue;
+            }
+
+            if ($command['name'] === 'dropForeign') {
+                $this->dropForeignKey($command['index']);
+
+                continue;
+            }
+
+            if ($command['name'] === 'renameColumn') {
+                Schema::renameColumn($this->table, $command['from'], $command['to']);
+
+                continue;
+            }
+
+            if ($command['name'] === 'rename') {
+                app('dbforge')->rename_table($this->table, $command['to']);
+            }
+        }
+
+        if ($drop !== [] && $forge->dropColumn($this->table, $drop) === false) {
+            throw new RuntimeException('Unable to drop columns on [' . $this->table . '].');
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $command
+     * @return void
+     */
+    protected function addPrimary(array $command): void
+    {
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3') {
+            throw new RuntimeException('SQLite cannot add a primary key to an existing table.');
+        }
+
+        $db->query(
+            'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' ADD PRIMARY KEY (' . $this->quoteColumns($command['columns']) . ')'
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $command
+     * @return void
+     */
+    protected function createIndex(array $command): void
+    {
+        $db = app('db');
+
+        if (in_array($command['name'], ['fulltext', 'spatialIndex'], true) && $db->dbdriver === 'sqlite3') {
+            return;
+        }
+
+        $columns = $command['columns'];
+        $type = $command['name'] === 'spatialIndex' ? 'spatialindex' : $command['name'];
+        $name = $this->indexName($type, $columns, isset($command['index']) ? $command['index'] : null);
+        $kind = '';
+
+        if ($command['name'] === 'unique') {
+            $kind = 'UNIQUE ';
+        } elseif ($command['name'] === 'fulltext') {
+            $kind = 'FULLTEXT ';
+        } elseif ($command['name'] === 'spatialIndex') {
+            $kind = 'SPATIAL ';
+        }
+
+        $sql = 'CREATE ' . $kind . 'INDEX '
+            . $db->escape_identifiers($name)
+            . ' ON ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' (' . $this->quoteColumns($columns) . ')';
+
+        $db->query($sql);
+    }
+
+    /**
+     * @param string $type
+     * @param array $columns
+     * @param string|null $name
+     * @return string
+     */
+    protected function indexName(string $type, array $columns, $name): string
+    {
+        if (is_string($name) && $name !== '') {
+            return $name;
+        }
+
+        return $this->table . '_' . implode('_', $columns) . '_' . $type;
+    }
+
+    /**
+     * @param array $columns
+     * @return string
+     */
+    protected function quoteColumns(array $columns): string
+    {
+        $db = app('db');
+
+        return implode(', ', array_map(function ($column) use ($db) {
+            return $db->escape_identifiers($column);
+        }, $columns));
+    }
+
+    /**
+     * @return string
+     */
+    protected function driver(): string
+    {
+        return (string) app('db')->dbdriver;
+    }
+
+    /**
+     * @param string $type
+     * @param string $column
+     * @param array<string, mixed> $parameters
+     * @return ForeignIdColumnDefinition
+     */
+    protected function addForeignIdColumn($type, $column, array $parameters = [])
+    {
+        return $this->addColumnDefinition(new ForeignIdColumnDefinition($this, array_merge([
+            'type' => $type,
+            'name' => $column,
+        ], $parameters)));
+    }
+
+    /**
+     * @param array $allowed
+     * @return string
+     */
+    protected function quoteAllowed(array $allowed): string
+    {
+        return collect($allowed)->map(function ($item) {
+            return "'" . str_replace("'", "''", (string) $item) . "'";
+        })->implode(',');
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function tableAttributes(): array
+    {
+        $attributes = [];
+
+        foreach (['engine', 'charset', 'collation'] as $attribute) {
+            if (is_string($this->{$attribute}) && $this->{$attribute} !== '') {
+                $attributes[$attribute] = $this->{$attribute};
+            }
+        }
+
+        return $attributes;
+    }
+
+    /**
+     * @param string|array $index
+     * @param string $type
+     * @return string
+     */
+    protected function indexIdentifier($index, string $type): string
+    {
+        if (is_array($index)) {
+            return $this->indexName($type, $index, null);
+        }
+
+        return (string) $index;
+    }
+
+    /**
+     * @param array<string, mixed> $command
+     * @return void
+     */
+    protected function addForeign(array $command): void
+    {
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3' || $command['on'] === null || $command['on'] === '') {
+            return;
+        }
+
+        $references = $command['references'] !== [] ? $command['references'] : ['id'];
+        $name = $this->indexName('foreign', $command['columns'], $command['index']);
+        $sql = 'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' ADD CONSTRAINT ' . $db->escape_identifiers($name)
+            . ' FOREIGN KEY (' . $this->quoteColumns($command['columns']) . ')'
+            . ' REFERENCES ' . $db->escape_identifiers($db->dbprefix . $command['on'])
+            . ' (' . $this->quoteColumns($references) . ')';
+
+        if (! empty($command['onDelete'])) {
+            $sql .= ' ON DELETE ' . strtoupper($command['onDelete']);
+        }
+
+        if (! empty($command['onUpdate'])) {
+            $sql .= ' ON UPDATE ' . strtoupper($command['onUpdate']);
+        }
+
+        $db->query($sql);
+    }
+
+    /**
+     * @param string $name
+     * @return void
+     */
+    protected function dropIndexByName($name): void
+    {
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3') {
+            $db->query('DROP INDEX IF EXISTS ' . $db->escape_identifiers($name));
+
+            return;
+        }
+
+        $db->query(
+            'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' DROP INDEX ' . $db->escape_identifiers($name)
+        );
+    }
+
+    /**
+     * @return void
+     */
+    protected function dropPrimaryKey(): void
+    {
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3') {
+            throw new RuntimeException('SQLite cannot drop a primary key from an existing table.');
+        }
+
+        $db->query('ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table) . ' DROP PRIMARY KEY');
+    }
+
+    /**
+     * @param string $name
+     * @return void
+     */
+    protected function dropForeignKey($name): void
+    {
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3') {
+            return;
+        }
+
+        $db->query(
+            'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' DROP FOREIGN KEY ' . $db->escape_identifiers($name)
+        );
     }
 }
