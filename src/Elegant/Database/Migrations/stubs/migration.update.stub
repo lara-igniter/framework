@@ -6,20 +6,13 @@ use Elegant\Database\Schema\Schema;
 class Migration_{{ name }} extends CI_Migration
 {
     /**
-     * Name of the table to be used in this migration!
-     *
-     * @var string
-     */
-    protected string $table = '{{ table }}';
-
-    /**
      * Run the migrations.
      *
      * @return void
      */
     public function up()
     {
-        Schema::table($this->table, function (Blueprint $table) {
+        Schema::table('{{ table }}', function (Blueprint $table) {
             $table->string('{{ column }}')->nullable();
         });
     }
@@ -31,7 +24,7 @@ class Migration_{{ name }} extends CI_Migration
      */
     public function down()
     {
-        Schema::table($this->table, function (Blueprint $table) {
+        Schema::table('{{ table }}', function (Blueprint $table) {
             $table->dropColumn('{{ column }}');
         });
     }

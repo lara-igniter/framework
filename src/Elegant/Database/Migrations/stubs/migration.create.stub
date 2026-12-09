@@ -6,20 +6,13 @@ use Elegant\Database\Schema\Schema;
 class Migration_{{ name }} extends CI_Migration
 {
     /**
-     * Name of the table to be used in this migration!
-     *
-     * @var string
-     */
-    protected string $table = '{{ table }}';
-
-    /**
      * Run the migrations.
      *
      * @return void
      */
     public function up()
     {
-        Schema::create($this->table, function (Blueprint $table) {
+        Schema::create('{{ table }}', function (Blueprint $table) {
             $table->id();
             // $table->softDeletes();
             $table->timestamps();
@@ -33,6 +26,6 @@ class Migration_{{ name }} extends CI_Migration
      */
     public function down()
     {
-        Schema::dropIfExists($this->table);
+        Schema::dropIfExists('{{ table }}');
     }
 }

@@ -67,6 +67,13 @@ class Blueprint
      */
     public $collation;
 
+    /**
+     * Table comment used when creating the table.
+     *
+     * @var string|null
+     */
+    public $comment;
+
     public function __construct($table)
     {
         $this->table = $table;
@@ -569,24 +576,24 @@ class Blueprint
      * Create a new enum column on the table.
      *
      * @param string $column
-     * @param array $allowed
+     * @param array|\Elegant\Support\Collection $allowed
      * @return ColumnDefinition
      */
-    public function enum($column, array $allowed)
+    public function enum($column, $allowed)
     {
-        return $this->addColumn('ENUM(' . $this->quoteAllowed($allowed) . ')', $column);
+        return $this->addColumn('ENUM(' . $this->quoteAllowed(collect($allowed)->values()->all()) . ')', $column);
     }
 
     /**
      * Create a new set column on the table.
      *
      * @param string $column
-     * @param array $allowed
+     * @param array|\Elegant\Support\Collection $allowed
      * @return ColumnDefinition
      */
-    public function set($column, array $allowed)
+    public function set($column, $allowed)
     {
-        return $this->addColumn('SET(' . $this->quoteAllowed($allowed) . ')', $column);
+        return $this->addColumn('SET(' . $this->quoteAllowed(collect($allowed)->values()->all()) . ')', $column);
     }
 
     /**
@@ -1263,6 +1270,11 @@ class Blueprint
     }
 
     /**
+     * Drop a foreign key by constraint name, or by the columns it covers.
+     *
+     * An array of columns is resolved to the real constraint name when the
+     * blueprint runs, including MySQL names such as table_ibfk_N.
+     *
      * @param string|array $index
      * @return $this
      */
@@ -1270,7 +1282,8 @@ class Blueprint
     {
         $this->commands[] = [
             'name' => 'dropForeign',
-            'index' => $this->indexIdentifier($index, 'foreign'),
+            'index' => is_array($index) ? null : (string) $index,
+            'columns' => is_array($index) ? array_values($index) : [],
         ];
 
         return $this;
@@ -1507,7 +1520,10 @@ class Blueprint
             }
 
             if ($command['name'] === 'dropForeign') {
-                $this->dropForeignKey($command['index']);
+                $this->dropForeignKey(
+                    isset($command['index']) ? $command['index'] : null,
+                    isset($command['columns']) ? $command['columns'] : []
+                );
 
                 continue;
             }
@@ -1560,7 +1576,9 @@ class Blueprint
 
         $columns = $command['columns'];
         $type = $command['name'] === 'spatialIndex' ? 'spatialindex' : $command['name'];
-        $name = $this->indexName($type, $columns, isset($command['index']) ? $command['index'] : null);
+        $name = $this->connectionIndexName(
+            $this->indexName($type, $columns, isset($command['index']) ? $command['index'] : null)
+        );
         $kind = '';
 
         if ($command['name'] === 'unique') {
@@ -1592,6 +1610,27 @@ class Blueprint
         }
 
         return $this->table . '_' . implode('_', $columns) . '_' . $type;
+    }
+
+    /**
+     * SQLite index names are global, so a short name is prefixed with the table.
+     *
+     * @param string $name
+     * @return string
+     */
+    protected function connectionIndexName(string $name): string
+    {
+        if (app('db')->dbdriver !== 'sqlite3') {
+            return $name;
+        }
+
+        $prefix = $this->table . '_';
+
+        if (strpos($name, $prefix) === 0) {
+            return $name;
+        }
+
+        return $prefix . $name;
     }
 
     /**
@@ -1647,7 +1686,7 @@ class Blueprint
     {
         $attributes = [];
 
-        foreach (['engine', 'charset', 'collation'] as $attribute) {
+        foreach (['engine', 'charset', 'collation', 'comment'] as $attribute) {
             if (is_string($this->{$attribute}) && $this->{$attribute} !== '') {
                 $attributes[$attribute] = $this->{$attribute};
             }
@@ -1683,10 +1722,8 @@ class Blueprint
         }
 
         $references = $command['references'] !== [] ? $command['references'] : ['id'];
-        $name = $this->indexName('foreign', $command['columns'], $command['index']);
         $sql = 'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
-            . ' ADD CONSTRAINT ' . $db->escape_identifiers($name)
-            . ' FOREIGN KEY (' . $this->quoteColumns($command['columns']) . ')'
+            . ' ADD FOREIGN KEY (' . $this->quoteColumns($command['columns']) . ')'
             . ' REFERENCES ' . $db->escape_identifiers($db->dbprefix . $command['on'])
             . ' (' . $this->quoteColumns($references) . ')';
 
@@ -1710,7 +1747,7 @@ class Blueprint
         $db = app('db');
 
         if ($db->dbdriver === 'sqlite3') {
-            $db->query('DROP INDEX IF EXISTS ' . $db->escape_identifiers($name));
+            $db->query('DROP INDEX IF EXISTS ' . $db->escape_identifiers($this->connectionIndexName($name)));
 
             return;
         }
@@ -1736,10 +1773,11 @@ class Blueprint
     }
 
     /**
-     * @param string $name
+     * @param string|null $name
+     * @param array $columns
      * @return void
      */
-    protected function dropForeignKey($name): void
+    protected function dropForeignKey($name, array $columns = []): void
     {
         $db = app('db');
 
@@ -1747,9 +1785,45 @@ class Blueprint
             return;
         }
 
+        if ($columns !== []) {
+            $name = $this->foreignKeyName($columns);
+        }
+
+        if (! is_string($name) || $name === '') {
+            return;
+        }
+
         $db->query(
             'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
             . ' DROP FOREIGN KEY ' . $db->escape_identifiers($name)
         );
+    }
+
+    /**
+     * Resolve the constraint that covers exactly these columns.
+     *
+     * @param array $columns
+     * @return string|null
+     */
+    protected function foreignKeyName(array $columns): ?string
+    {
+        $db = app('db');
+        $expected = collect($columns)->implode(',');
+        $row = $db->query(
+            'SELECT CONSTRAINT_NAME'
+            . ' FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE'
+            . ' WHERE TABLE_SCHEMA = DATABASE()'
+            . ' AND TABLE_NAME = ' . $db->escape($db->dbprefix . $this->table)
+            . ' AND REFERENCED_TABLE_NAME IS NOT NULL'
+            . ' GROUP BY CONSTRAINT_NAME'
+            . ' HAVING GROUP_CONCAT(COLUMN_NAME ORDER BY ORDINAL_POSITION) = ' . $db->escape($expected)
+            . ' LIMIT 1'
+        )->row();
+
+        if ($row && isset($row->CONSTRAINT_NAME) && $row->CONSTRAINT_NAME !== '') {
+            return (string) $row->CONSTRAINT_NAME;
+        }
+
+        return null;
     }
 }

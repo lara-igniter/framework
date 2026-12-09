@@ -99,6 +99,18 @@ class Schema
     }
 
     /**
+     * Determine whether a table has a column.
+     *
+     * @param string $table
+     * @param string $column
+     * @return bool
+     */
+    public static function hasColumn($table, $column)
+    {
+        return app('db')->field_exists($column, $table);
+    }
+
+    /**
      * Drop columns from an existing table.
      *
      * @param string $table
