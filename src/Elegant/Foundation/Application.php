@@ -13,7 +13,7 @@ class Application implements ApplicationContract
      *
      * @var string
      */
-    const VERSION = '1.76.3';
+    const VERSION = '1.76.4';
 
     /**
      * The base path for the Laraigniter installation.

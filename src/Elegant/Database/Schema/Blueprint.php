@@ -1488,7 +1488,7 @@ class Blueprint
         foreach ($this->commands as $command) {
             if ($command['name'] === 'primary') {
                 $forge->add_key($command['columns'], true);
-            } elseif ($command['name'] === 'index' && ! $this->columnUniqueConflicts($command)) {
+            } elseif ($command['name'] === 'index' && ! $this->columnUniqueConflicts($command) && ! $this->hasExplicitIndexName($command)) {
                 $columns = $command['columns'];
                 $forge->add_key(count($columns) === 1 ? $columns[0] : $columns, false);
             }
@@ -1501,7 +1501,9 @@ class Blueprint
         }
 
         foreach ($this->commands as $command) {
-            if ($command['name'] === 'index' && $this->columnUniqueConflicts($command)) {
+            if ($command['name'] === 'index' && $this->hasExplicitIndexName($command) && ! $this->columnUniqueConflicts($command)) {
+                $this->createIndex($command);
+            } elseif ($command['name'] === 'index' && $this->columnUniqueConflicts($command)) {
                 $this->addPlainIndex($command['columns'][0]);
             } elseif (in_array($command['name'], ['unique', 'fulltext', 'spatialIndex'], true)) {
                 $this->createIndex($command);
@@ -1602,6 +1604,20 @@ class Blueprint
         }
 
         $this->applyTableComment();
+    }
+
+    /**
+     * An index command carries a name only when the caller passed one.
+     *
+     * Named indexes are created after the table, so MySQL keeps that name.
+     * Unnamed indexes stay inside CREATE TABLE and are named from the columns.
+     *
+     * @param array<string, mixed> $command
+     * @return bool
+     */
+    protected function hasExplicitIndexName(array $command): bool
+    {
+        return isset($command['index']) && is_string($command['index']) && $command['index'] !== '';
     }
 
     /**
