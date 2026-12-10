@@ -92,6 +92,62 @@ class Blueprint
     }
 
     /**
+     * Specify the storage engine that should be used for the table.
+     *
+     * @param string $engine
+     * @return void
+     */
+    public function engine($engine)
+    {
+        $this->engine = $engine;
+    }
+
+    /**
+     * Specify that the InnoDB storage engine should be used for the table.
+     *
+     * @return void
+     */
+    public function innoDb()
+    {
+        $this->engine('InnoDB');
+    }
+
+    /**
+     * Specify the character set that should be used for the table.
+     *
+     * @param string $charset
+     * @return void
+     */
+    public function charset($charset)
+    {
+        $this->charset = $charset;
+    }
+
+    /**
+     * Specify the collation that should be used for the table.
+     *
+     * @param string $collation
+     * @return void
+     */
+    public function collation($collation)
+    {
+        $this->collation = $collation;
+    }
+
+    /**
+     * Add a comment to the table.
+     *
+     * @param string $comment
+     * @return $this
+     */
+    public function comment($comment)
+    {
+        $this->comment = $comment;
+
+        return $this;
+    }
+
+    /**
      * Execute the blueprint against the database.
      *
      * @return void
@@ -1542,6 +1598,8 @@ class Blueprint
         if ($drop !== [] && $forge->dropColumn($this->table, $drop) === false) {
             throw new RuntimeException('Unable to drop columns on [' . $this->table . '].');
         }
+
+        $this->applyTableComment();
     }
 
     /**
@@ -1677,6 +1735,31 @@ class Blueprint
         return collect($allowed)->map(function ($item) {
             return "'" . str_replace("'", "''", (string) $item) . "'";
         })->implode(',');
+    }
+
+    /**
+     * Apply a table comment when changing an existing table.
+     *
+     * Creating a table already includes the comment in the CREATE statement.
+     *
+     * @return void
+     */
+    protected function applyTableComment(): void
+    {
+        if ($this->creating || ! is_string($this->comment) || $this->comment === '') {
+            return;
+        }
+
+        $db = app('db');
+
+        if ($db->dbdriver === 'sqlite3') {
+            return;
+        }
+
+        $db->query(
+            'ALTER TABLE ' . $db->escape_identifiers($db->dbprefix . $this->table)
+            . ' COMMENT ' . $db->escape($this->comment)
+        );
     }
 
     /**
