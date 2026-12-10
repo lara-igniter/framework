@@ -1255,6 +1255,7 @@ class Loader extends \CI_Loader {
             'Upload' => \Elegant\Http\File\Upload::class,
             'Form_validation' => \Elegant\Validation\Validator::class,
             'Session' => \Elegant\Session\Store::class,
+            'Cache' => \Elegant\Cache\CacheManager::class,
         ];
 
         if (isset($libraryMap[$class]) && class_exists($libraryMap[$class]))
