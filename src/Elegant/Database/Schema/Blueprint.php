@@ -1488,7 +1488,7 @@ class Blueprint
         foreach ($this->commands as $command) {
             if ($command['name'] === 'primary') {
                 $forge->add_key($command['columns'], true);
-            } elseif ($command['name'] === 'index') {
+            } elseif ($command['name'] === 'index' && ! $this->columnUniqueConflicts($command)) {
                 $columns = $command['columns'];
                 $forge->add_key(count($columns) === 1 ? $columns[0] : $columns, false);
             }
@@ -1501,7 +1501,9 @@ class Blueprint
         }
 
         foreach ($this->commands as $command) {
-            if (in_array($command['name'], ['unique', 'fulltext', 'spatialIndex'], true)) {
+            if ($command['name'] === 'index' && $this->columnUniqueConflicts($command)) {
+                $this->addPlainIndex($command['columns'][0]);
+            } elseif (in_array($command['name'], ['unique', 'fulltext', 'spatialIndex'], true)) {
                 $this->createIndex($command);
             } elseif ($command['name'] === 'foreign') {
                 $this->addForeign($command);
@@ -1600,6 +1602,59 @@ class Blueprint
         }
 
         $this->applyTableComment();
+    }
+
+    /**
+     * A column UNIQUE already creates an index named after the column.
+     * Another KEY with that name inside CREATE TABLE is a duplicate.
+     *
+     * @param array<string, mixed> $command
+     * @return bool
+     */
+    protected function columnUniqueConflicts(array $command): bool
+    {
+        if (count($command['columns']) !== 1) {
+            return false;
+        }
+
+        $column = $command['columns'][0];
+
+        if (! isset($this->columns[$column]) || $this->columns[$column]->unique !== true) {
+            return false;
+        }
+
+        $name = isset($command['index']) ? $command['index'] : null;
+
+        return $name === null || $name === '' || $name === $column;
+    }
+
+    /**
+     * Add an index without a name, matching the old forge ALTER TABLE ADD INDEX(`column`).
+     *
+     * MySQL then names it after the column, or column_2 when the UNIQUE index already took that name.
+     *
+     * @param string $column
+     * @return void
+     */
+    protected function addPlainIndex(string $column): void
+    {
+        $db = app('db');
+        $table = $db->dbprefix . $this->table;
+
+        if ($db->dbdriver === 'sqlite3') {
+            $db->query(
+                'CREATE INDEX IF NOT EXISTS ' . $db->escape_identifiers($table . '_' . $column)
+                . ' ON ' . $db->escape_identifiers($table)
+                . ' (' . $db->escape_identifiers($column) . ')'
+            );
+
+            return;
+        }
+
+        $db->query(
+            'ALTER TABLE ' . $db->escape_identifiers($table)
+            . ' ADD INDEX(' . $db->escape_identifiers($column) . ')'
+        );
     }
 
     /**
